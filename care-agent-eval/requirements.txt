@@ -1,0 +1,4 @@
+# CARE analysis pipeline: Python standard library only.
+# Requires Python >= 3.10 (tested with Python 3.13). No third-party packages are needed:
+#   python3 -m unittest discover -s tests && bash scripts/reproduce_all.sh
+# pdflatex and bibtex (TeX Live) are optional and only build paper/main.pdf.

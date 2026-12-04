@@ -1,0 +1,9 @@
+# Optional LLM judge on Colab (colab/run_judge.py). Not needed for the analysis pipeline.
+# Versions pinned from PyPI on 2026-11-22. Each package needs Python >= 3.11 (vllm: < 3.15).
+# Install: pip install -r requirements-colab.txt
+# torch is pinned to the version on PyPI that day. If vllm needs another torch build, let vllm
+# choose it (drop the torch line).
+vllm==0.34.0
+transformers==5.24.0
+accelerate==1.16.0
+torch==2.15.0

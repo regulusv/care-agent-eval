@@ -1,0 +1,470 @@
+\documentclass{article}
+
+\usepackage[preprint]{neurips_2025}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage{pgfplots}
+\usepackage{placeins}
+\usepgfplotslibrary{groupplots}
+\pgfplotsset{compat=1.17}
+
+\raggedbottom
+\hypersetup{colorlinks=true, linkcolor=blue!60!black, citecolor=blue!60!black, urlcolor=blue!60!black}
+
+\makeatletter
+\renewcommand{\@noticestring}{%
+  Stanford CS329H: Machine Learning from Human Preferences --- Final Project (Autumn 2026).%
+}
+\makeatother
+
+\input{generated/numbers.tex}
+\input{generated/flags.tex}
+
+\newtheorem{proposition}{Proposition}
+\makeatletter\newcommand{\tabinput}[1]{\@@input #1 }\makeatother
+
+\title{Beyond \texttt{Pass@1}: Process-Aware Preference Modeling and Calibrated Judge Ranking for Computer-Use Agents}
+
+\author{%
+  Gilbert Gao \\
+  Stanford University \\
+  \texttt{gilbgao1@stanford.edu} \\
+  Code: \url{https://github.com/regulusv/care-agent-eval}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Leaderboards for computer-use agents rely on binary task success (\texttt{Pass@1}) or automatic judges. Across \NBattles{} public battles from Computer Agent Arena, we study what human pairwise votes capture beyond task success and when judges reduce labeling cost. First, \HOneEqualPct\% of decisive votes compare pairs graded equally successful, where voters pick the shorter run in $\HOneEqStepsPct$\% of ties ($p=\HOneEqStepsP$). Across all decisive battles, comments on losing runs cite repetition or stalling \CommProcRatio{} times as often as comments on winning runs. Second, our process-aware Bradley--Terry model (PA-BT) extends Chatbot Arena style control to trajectory features. Without correctness grades, process features improve held-out vote prediction. Once the voter's correctness grade is included, gains appear only on equal-success ties (accuracy $\HTwoEqAccMTwo$\% to $\HTwoEqAccMThree$\%, exploratory). Third, we specialize PPI++ to finite-population BT ranking from all-battle judge scores plus few human votes. Judge-driven label savings depend on one quantity: the contrast-weighted squared correlation $\rho_w^2$ between judge and vote residuals relative to BT. This formula matches simulation within \SweepMaxAbsGap{} percentage points across a synthetic sweep and predicts our open-weight \texttt{Qwen3.5-4B} trajectory judge ($\rho_w^2=\ThLlmRhoW$: \ThLlmPred\% predicted vs.\ \RealQwenBMatchPpi{} observed), while a non-deployable oracle saves \ThOracleGap{} points more than predicted. Calibration removes severe bias across all judges, explaining why cheap process judges ($\rho_w^2=\ThRealRhoMax$) save zero labels and why \texttt{Qwen3.5-4B} plus active sampling matches 30\% uniform human labeling using \RealQwenBMatchAptc{} of battles. Finally, we document a public-data artifact and report our main deviations from the pre-analysis plan.
+\end{abstract}
+
+\section{Introduction and background}
+\label{sec:intro}
+
+Computer-use agents operate desktops, browsers, and terminals over multi-step trajectories. Arena-style benchmarks rank them from human pairwise votes under the Bradley--Terry (BT) model \citep{bradley1952rank, chiang2024chatbot}. Because human votes are costly, evaluations often substitute binary task checks (\texttt{Pass@1}) or automatic trajectory judges, yet both shortcuts miss important behavior. Outcome checks ignore wasted steps and brittle workarounds \citep{zhong2025impossiblebench}, while trajectory judges often overlook action loops and side effects \citep{lu2025agentrewardbench}. Meanwhile, battle sampling choices can distort Arena leaderboards \citep{singh2025leaderboard}, and benchmark aggregation should match the downstream decisions it guides \citep{haupt2026welfare}. For text chatbots, Chatbot Arena's \emph{style control} adds response length and formatting to BT to separate presentation from capability \citep{lmsys2024style}. We study the parallel question for computer-use agents: what properties of an execution trajectory drive human preference beyond task completion, and how cheaply can we estimate human rankings?
+
+Using public head-to-head battles from Computer Agent Arena \citep{wang2026computeragentarena}, we test three pre-registered hypotheses:
+\begin{itemize}[leftmargin=1.2em, itemsep=1pt, topsep=2pt]
+  \item \textbf{H1 (outcome gap).} Binary success labels leave a substantial share of human pairwise votes unexplained.
+  \item \textbf{H2 (process factorization).} Adding trajectory process features to BT improves held-out vote prediction, and user-specific offsets capture heterogeneous tastes \citep{siththaranjan2024distributional}.
+  \item \textbf{H3 (calibrated judge ranking).} Pairing cheap judge scores on all battles with a small sample of human votes matches the ranking accuracy of a much larger human-only sample.
+\end{itemize}
+
+\textbf{Contributions.} All analysis scripts run on a laptop CPU (with free-tier Colab T4 scoring for the LLM judge) and regenerate from one script:
+\begin{itemize}[leftmargin=1.2em, itemsep=0pt, topsep=1pt, parsep=0pt]
+  \item \textbf{Dataset audit (Section~\ref{sec:data}).} We uncover a trajectory-level label bug in Computer Agent Arena that copies agent 0's correctness onto agent 1.
+  \item \textbf{Outcome gap (Section~\ref{sec:h1}).} Over a fifth of decisive votes compare equally successful runs, where voters reward shorter, less repetitive trajectories in both votes and comments.
+  \item \textbf{Process-aware BT (Section~\ref{sec:h2}).} PA-BT extends Arena style control to trajectories, improving vote prediction without correctness grades and on outcome ties with them.
+  \item \textbf{Label-savings law (Section~\ref{sec:h3}).} Proposition~\ref{prop:savings} specializes PPI++ \citep{angelopoulos2023ppiplus} to finite-population BT ranking via a contrast-weighted residual correlation $\rho_w^2$, verified across synthetic, cheap, open-weight LLM, and oracle judges.
+\end{itemize}
+
+\textbf{Related work and course connections.} Prediction-powered inference (PPI) pairs all-data predictions with a small labeled set to stay unbiased \citep{angelopoulos2023ppi}, PPI++ tunes a scalar weight to cut variance \citep{angelopoulos2023ppiplus}, and active statistical inference concentrates labels where uncertainty is high \citep{zrnic2024active}. For leaderboards, \citet{chatzi2024prediction} combine PPI with uniform sampling, AutoEval applies PPI++ to Chatbot Arena BT fits \citep{boyeau2024autoeval}, and \citet{chaganty2018price} bound control-variate label savings by metric--human correlation. Proposition~\ref{prop:savings} adapts these ideas to agent battles via a finite-population BT target, contrast-leverage weights, and an explicit matching-budget formula, while active battle selection parallels amortized adaptive testing \citep{truong2025amortized}. Across CS329H, our study connects random-utility BT models (L2--L3), Fisher-information design (L7), style control and surrogate judges (L14), position bias (L15), and assistance-game views of autonomy \citep{hadfield2016cooperative, mccain2026measuring}.
+
+\section{Data and audit}
+\label{sec:data}
+
+We analyze \texttt{sessions.csv} (\NBattles{} battles across \NUsers{} users) and \texttt{agent\_arena\_data.jsonl} (\NTraj{} action trajectories) from the CC-BY-4.0 Computer Agent Arena release, omitting the 17\,GB screenshot archive. In each battle, one user assigns a task to two anonymous agents, observes both runs, casts a pairwise vote, and grades each agent's \emph{correctness} in $\{0, 0.5, 1\}$. We link trajectories to battles via agent conversation identifiers. Table~\ref{tab:data} summarizes the sample counts.
+
+\begin{table}[!htbp]
+\centering
+\caption{Computer Agent Arena sample summary. Vote-level H1 tests use all decisive battles. Feature-based analyses (H1 table, H2, and H3) use decisive battles that retain both trajectories.}
+\label{tab:data}
+\small
+\begin{tabular}{@{}lr@{\hspace{2.2em}}lr@{}}
+\toprule
+Battles / users & \NBattles{} / \NUsers{} & Decisive votes (A / B) & \NVoteA{} / \NVoteB{} \\
+Trajectories & \NTraj{} & Ties / both bad / unknown & \NVoteTie{} / \NVoteBothBad{} / \NVoteUnknown{} \\
+Battles with both trajectories & \NBothTraj{} & Decisive, both trajectories (H2, H3) & \HTwoN{} \\
+Agents in H2 / H3 ranking set & \HTwoAgents{} / \RealNKept{} & Free-text comments & \CommN{} \\
+\bottomrule
+\end{tabular}
+\vspace{-6pt}
+\end{table}
+
+\textbf{Vote encoding.} The release encodes outcomes as per-agent \texttt{win} pairs. We map $(1,0)$ and $(0,1)$ to decisive wins, $(0.5,0.5)$ to ties, and $(-0.5,1.5)$ to ``both bad'' (where both agents usually score 0 on correctness). One row carries an unmapped code (``unknown'' in Table~\ref{tab:data}), leaving \NDecisive{} decisive votes for analysis.
+
+\textbf{Audit findings and scope limits.} Four dataset properties shaped our empirical scope (Appendix~\ref{app:deviations} compares the plan and final design):
+\begin{itemize}[leftmargin=1.2em, itemsep=0pt, topsep=1pt, parsep=0pt]
+  \item \textbf{Copied trajectory label.} In \texttt{agent\_arena\_data.jsonl}, \texttt{human\_eval\_correctness} copies agent 0's score onto both runs across all \NJsonlArtifact{} two-trajectory battles. We drop it and read correctness only from \texttt{sessions.csv}.
+  \item \textbf{Shared rater.} The voting user also assigns both correctness grades, making correctness a self-report rather than an independent environment check.
+  \item \textbf{Sparse safety events.} Destructive commands appear in \NDestructiveTraj{} trajectories and harmlessness tags cover \NHarmlessLabeled{} runs (\NHarmlessZero{} negative), leaving no power for side-effect or consent terms.
+  \item \textbf{Step annotations.} The release includes \NStepOk{} positive and \NStepBad{} negative step labels, reserved for future judge training.
+\end{itemize}
+
+\section{Methods}
+\label{sec:methods}
+
+\textbf{Process features.} From logged actions (\texttt{pyautogui} code or computer-use tool calls), we compute four label-free features: log step count, action repeat rate (share of consecutive state-changing actions repeating the prior action, grouping clicks within 8\,px), log longest repeat run, and idle fraction (steps with only waits, cursor moves, or screenshots).
+
+\textbf{Process-aware Bradley--Terry (PA-BT).} For battle $i$ with agents $a$ (left) and $b$ (right) rated by user $u$, PA-BT models $P(y_i{=}1) = \sigma(\beta_0 + \beta_a - \beta_b + \gamma\,\Delta c_i + \theta_0^\top \Delta\psi_i + z_u^\top \Delta\psi_i)$, where $\beta_0$ is position bias, $\beta_m$ are agent strengths, $\Delta c_i$ is voter-graded correctness difference, $\Delta\psi_i$ is standardized feature difference, and $z_u$ is a user offset. Like Arena style control \citep{lmsys2024style}, PA-BT separates ``how'' an agent acts from ``who'' it is. With pre-fixed ridge penalties, we fit six nested models: M0 (position $\beta_0$), M1 (M0 + agent strengths), M1+process (M1 + $\theta_0^\top\Delta\psi_i$, the style-control analogue added after review), M2 (M1 + $\gamma\,\Delta c_i$), M3 (M2 + $\theta_0^\top\Delta\psi_i$), and M4 (M3 + $z_u^\top\Delta\psi_i$).
+
+\textbf{H3 estimator (APTC).} Let $g_i$ be the BT design row (position and agent indicators), $\tilde y_i\in[0,1]$ the judge's left-win probability, and $y_i\in\{0,1\}$ the human vote, revealed when $\xi_i\sim\mathrm{Bernoulli}(\pi_i)$ equals 1 (Poisson sampling, expected budget $n=\sum_i\pi_i$). Our target is the full-human BT fit $\theta^\ast$ on all $N$ battles, evaluated on centered strengths $C\theta$ of the ranked agents (row $c_k$ of $C$ subtracts the mean evaluated-agent unit vector from $e_k$). APTC solves the regularized PPI++ objective
+\begin{equation}
+\hat\theta = \arg\min_\theta \sum_{i=1}^N \Big[\lambda\,\ell(\tilde y_i; g_i^\top\theta) + \tfrac{\xi_i}{\pi_i}\big(\ell(y_i; g_i^\top\theta) - \lambda\,\ell(\tilde y_i; g_i^\top\theta)\big)\Big] + \tfrac{1}{2}\theta^\top\Gamma\theta,
+\label{eq:aptc}
+\end{equation}
+where $\ell(t; z)=\log(1+e^z)-tz$ and diagonal ridge $\Gamma$ sets $10^{-4}$ on position and $1$ per agent. Each battle receives logistic weight $c_i=\lambda+\tfrac{\xi_i}{\pi_i}(1-\lambda)\ge 0$ for $\lambda\in[0,1]$, keeping every draw convex, and $\lambda=0$ recovers IPW human-only estimation. Active propensities set $\pi_i\propto(1-\alpha)\,u_i\,\|C\hat H^{-1}g_i\|+\alpha\,n/N$ with floor $\alpha=0.2$, judge uncertainty $u_i=\sqrt{\tilde y_i(1-\tilde y_i)}+0.05$, and judge-initialized Fisher matrix $\hat H$. Measuring leverage via $C\hat H^{-1}g_i$ targets contrasts among ranked agents rather than excluded rare agents, and CIs use Horvitz--Thompson linearization.
+
+\begin{proposition}[PPI++ for finite-population BT ranking]
+\label{prop:savings}
+Assume $\pi_i>0$ for all $i$, fixed $\lambda\in[0,1]$, ridge $\Gamma$ above, and enough labels for a first-order expansion around $\theta^\ast$. Let $p_i=\sigma(g_i^\top\theta^\ast)$, vote residual $r_i=y_i-p_i$, and judge residual $d_i=\tilde y_i-p_i$.
+\begin{enumerate}[label=(\roman*), leftmargin=1.8em, itemsep=0pt, topsep=1pt, parsep=0pt]
+  \item For every $\theta$ and $\lambda$, the estimating equation of Eq.~\eqref{eq:aptc} matches the full-human equation in expectation over $\xi$.
+  \item To first order, $\mathrm{Var}_\xi(\hat\theta)\approx H^{-1}V_\lambda H^{-1}$ with $H=\sum_i p_i(1-p_i)g_ig_i^\top+\Gamma$ and $V_\lambda=\sum_i\tfrac{1-\pi_i}{\pi_i}(\lambda d_i-r_i)^2g_ig_i^\top$.
+  \item Total leaderboard variance $\sum_k\mathrm{Var}(c_k^\top\hat\theta)$ is minimized at $\lambda^\ast=\sum_iw_id_ir_i/\sum_iw_id_i^2$ with contrast weights $w_i=\tfrac{1-\pi_i}{\pi_i}\sum_k(c_k^\top H^{-1}g_i)^2$. If $\lambda^\ast\in[0,1]$, the minimum equals $1-\rho_w^2$ times the human-only ($\lambda{=}0$) variance, where $\rho_w^2=(\sum_iw_id_ir_i)^2/(\sum_iw_id_i^2\sum_iw_ir_i^2)$.
+  \item Under uniform sampling, matching human-only variance at rate $\pi_0$ requires label rate $\pi_0(1-\rho_w^2)/(1-\pi_0\rho_w^2)$. Thus any judge that merely copies BT ($\tilde y_i=p_i$) has $\rho_w^2=0$ and saves zero labels.
+\end{enumerate}
+\end{proposition}
+
+Appendix~\ref{app:proof} proves Proposition~\ref{prop:savings} via PPI++ power tuning \citep{angelopoulos2023ppiplus} under Poisson sampling \citep{zrnic2024active}. Because $\theta^\ast$ is fixed on the $N$ observed battles, only $\xi_i$ is random. Two design rules follow: leaderboard agreement alone saves nothing unless judge residuals track run-level vote residuals, and battles of rarer ranked agents carry larger contrast weights $w_i$. We estimate $\lambda^\ast$ on labeled battles using $1/\pi_i$ weights around a pilot human-only fit, clipped to $[0,1]$.
+
+\textbf{Ranking baselines and judges.} On a common $N$-battle ridge scale, we compare \emph{judge only} (fit to $\tilde y$), \emph{human, uniform} ($\lambda{=}0$, uniform $\pi$), \emph{PPI, uniform} (Eq.~\eqref{eq:aptc}, uniform $\pi$, cf.\ \citealp{chatzi2024prediction}), \emph{human, active} ($\lambda{=}0$, active $\pi$), and \emph{APTC}. We test a zero-label \emph{rule} judge (hand-set process weights) alongside two non-savings references: a \emph{learned process} judge (user-cross-fitted logistic regression on position and process features, excluded from savings claims because training folds use other users' votes) and a non-deployable \emph{oracle} judge built from voter grades, $\tilde y_i=\mathrm{clip}(0.5+0.45(c_a-c_b),0.05,0.95)$, which serves as a positive control with real run-level signal. \ifhasllm We also score all \HTwoN{} battles in both prompt orders with an open-weight text LLM judge (\texttt{Qwen/Qwen3.5-4B}, run on a free-tier Colab T4 GPU) and average its left-win probabilities. \else We also release text prompts and a free-tier Colab runner for open-weight LLM judges (not included below). \fi
+
+\textbf{Evaluation protocol.} H1 uses paired sign tests with user-cluster bootstrap CIs, reporting both exact binomial $p$-values and user-clustered sign-flip $p_u$-values. H2 uses user-grouped 5-fold CV, a chronological 80/20 split, and a within-user holdout for M4. H3 sweeps human label budgets from 2.5\% to 30\% ($\RealReps$ random seeds per budget) over the $\RealNKept$ agents with at least 30 battles, reporting centered-strength RMSE, Kendall $\tau$, 95\% CI coverage, and the \emph{matching budget} needed to reach 30\% human-uniform RMSE (with paired seed-bootstrap 95\% CIs).
+
+\section{Results and discussion}
+
+\subsection{H1: binary success leaves a fifth of decisive votes unexplained}
+\label{sec:h1}
+
+Across all \NDecisive{} decisive battles, \HOneHigherPct\% [\HOneHigherLo, \HOneHigherHi] of votes go to the agent graded more correct, \HOneEqualPct\% [\HOneEqualLo, \HOneEqualHi] fall on equal-correctness ties, and only \HOneLowerPct\% go against the voter's correctness order. On equal-correctness pairs, trajectory efficiency breaks the tie (Table~\ref{tab:h1}): the winning run takes fewer steps in \HOneEqStepsPct\% of battles ($p_u=\HOneEqStepsPU$) and repeats actions less often in \HOneEqRepeatPct\%. When both agents fully succeed, the shorter trajectory wins \HOneBothStepsPct\% of the time. Figure~\ref{fig:h1}a confirms that voters prefer shorter runs even for modest length differences rather than only extreme blowups. Idle fraction shows no effect when correctness is tied (\HOneEqIdlePct\%, $p=\HOneEqIdleP$), whereas across all decisive battles winners actually idle \emph{more} (only \HOneAllIdlePct\% of winners idle less, $p=\HOneAllIdleP$).
+
+Voters also pick the left-hand agent \HOnePosPct\% of the time ($p=\HOnePosP$, $p_u=\HOnePosPU$), motivating a position intercept in every model. Part of this asymmetry tracks task outcome rather than pure display bias: voters grade the left agent strictly higher in \ConfAHigher{} vs.\ \ConfBHigher{} decisive battles ($p=\ConfP$), while on the \ConfEqN{} equal-correctness battles the left win rate is \ConfEqPct\% ($p=\ConfEqP$).
+
+Free-text user comments reinforce the trajectory results (Figure~\ref{fig:h1}b). Across all decisive battles, \CommProcLose\% of comments on losing runs complain about repetition, redundant steps, or stalling, compared with \CommProcWin\% on winning runs ($p=\CommProcP$, unclustered two-proportion test). Equal-success pairs show a similar gap on a smaller sample (\CommEqProcLose\% of \CommEqLoseN{} vs.\ \CommEqProcWin\% of \CommEqWinN{}, $p=\CommEqProcP$). Two equal-success battles illustrate what voters notice. On ``\ExOneTask'', \texttt{\ExOneWin} beat \texttt{\ExOneLose} in \ExOneWinSteps{} steps vs.\ \ExOneLoseSteps{} (``\ExOneLoseComment''). On ``\ExTwoTask'', \texttt{\ExTwoWin} beat \texttt{\ExTwoLose} in \ExTwoWinSteps{} steps vs.\ \ExTwoLoseSteps{} (``\ExTwoLoseComment''). Unsafe-action complaints appear rarely on either side (\CommUnsafeWin\% vs.\ \CommUnsafeLose\%). \textbf{H1 is supported}, subject to the caveat that correctness is graded by the voter.
+
+\begin{table}[!htbp]
+\centering
+\caption{H1 paired feature comparisons: percentage of decisive battles won by the run with the \emph{lower} feature value (excluding ties on that feature). Brackets show user-cluster bootstrap 95\% CIs, $p$ is the two-sided exact sign test, and $p_u$ is the user-clustered sign test. Sample sizes: all decisive with both trajectories ($n=\HOneNAll$), equal correctness ($n=\HOneNEqual$), and both fully correct ($n=\HOneNBothOK$).}
+\label{tab:h1}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llll@{}}
+\toprule
+Feature & All decisive & Equal correctness & Both correct \\
+\midrule
+\tabinput{generated/tab_h1.tex}
+\bottomrule
+\end{tabular}}
+\vspace{-6pt}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1, horizontal sep=1.6cm}, height=4.0cm,
+  tick label style={font=\scriptsize}, label style={font=\scriptsize}, title style={font=\small},
+  legend style={font=\tiny, draw=none, fill=none, at={(0.02,0.98)}, anchor=north west}, legend cell align=left]
+\nextgroupplot[width=0.48\textwidth, title={(a) shorter run's win rate by length gap}, ylabel={shorter run wins (\%)},
+  xlabel={longer / shorter step ratio}, ymin=30, ymax=95, xtick={0,1,2,3,4},
+  xticklabels={1--1.25,1.25--1.5,1.5--2,2--3,$\geq$3}, extra y ticks={50}, extra y tick style={grid=major}, xmin=-0.5, xmax=4.5]
+\addplot[red, thick, mark=*, mark size=1.3pt, error bars/.cd, y dir=both, y explicit]
+  table[x=idx, y=rate, y error minus=errlo, y error plus=errhi, col sep=comma] {generated/ratio_equal_correctness.csv};
+\addlegendentry{equal correctness}
+\addplot[black, thick, mark=o, mark size=1.3pt, error bars/.cd, y dir=both, y explicit]
+  table[x=idx, y=rate, y error minus=errlo, y error plus=errhi, col sep=comma] {generated/ratio_all_decisive.csv};
+\addlegendentry{all decisive}
+\nextgroupplot[width=0.48\textwidth, title={(b) comment categories}, ybar, bar width=5pt, ylabel={share of comments (\%)},
+  symbolic x coords={repetition,redundant,stuck,wrong/failed,unsafe,positive}, xtick=data,
+  x tick label style={rotate=30, anchor=east, font=\tiny}, ymin=0, ymax=42]
+\addplot[fill=blue!50, draw=blue!70] table[x=cat, y=winner, col sep=comma] {generated/comments.csv};
+\addlegendentry{on winning run (n=\CommWinN)}
+\addplot[fill=red!55, draw=red!75] table[x=cat, y=loser, col sep=comma] {generated/comments.csv};
+\addlegendentry{on losing run (n=\CommLoseN)}
+\end{groupplot}
+\end{tikzpicture}
+\caption{H1 visual checks. (a) Win rate of the shorter trajectory across step-count ratios (Wilson 95\% CIs). (b) Share of free-text comments matching each keyword group on winning vs.\ losing runs (one comment may match multiple groups).}
+\label{fig:h1}
+\vspace{-8pt}
+\end{figure}
+
+\subsection{H2: process features improve over identity and break outcome ties}
+\label{sec:h2}
+
+Table~\ref{tab:h2} evaluates held-out vote prediction across \HTwoN{} decisive battles (\HTwoUsers{} users, \HTwoAgents{} agents). Without voter correctness labels, M1+process mirrors Chatbot Arena style control by adding trajectory features directly to BT agent strengths. It lowers log-loss relative to M1 under user-grouped CV ($\Delta$log-loss $=\HTwoMOnePDiff$, 95\% CI [$\HTwoMOnePLo$, $\HTwoMOnePHi$], 99\% CI [$\HTwoMOnePLoNN$, $\HTwoMOnePHiNN$]) and on the chronological split ($\HTwoMOnePTempDiff$, 95\% CI [$\HTwoMOnePTempLo$, $\HTwoMOnePTempHi$], 99\% CI [$\HTwoMOnePTempLoNN$, $\HTwoMOnePTempHiNN$]). Both 99\% CIs exclude zero ($p<0.01$), though M1+process was added after review rather than pre-registered. Notably, pure BT (M1) underperforms position-only (M0) on the chronological split because a newly introduced agent appears only in the final 20\% of battles, whereas M1+process transfers across unseen agents via trajectory behavior and beats M0.
+
+Once the voter's correctness grade enters the model (M2), held-out accuracy exceeds 90\% because the voter assigned both labels. Adding process features on top of correctness (M3) produces a small, non-significant change across all battles ($\Delta$log-loss $=\HTwoDiffAll$ [$\HTwoDiffAllLo$, $\HTwoDiffAllHi$] in grouped CV and $\HTwoDiffTemp$ [$\HTwoDiffTempLo$, $\HTwoDiffTempHi$] on the chronological split), and varying the ridge penalty leaves this gap unchanged ($\SensLowDiff$ and $\SensHighDiff$). On the \HTwoEqN{} equal-correctness battles where M2 is near chance, however, M3 reduces log-loss by $\HTwoDiffEq$ (95\% CI [$\HTwoDiffEqLo$, $\HTwoDiffEqHi$], 99\% CI [$\HTwoDiffEqLoNN$, $\HTwoDiffEqHiNN$], bootstrap $p=\HTwoDiffEqP$). Because this tie subset was not pre-registered and misses the plan's $p<0.01$ cutoff, we treat the tie gain as exploratory (significant at 5\% only).
+
+Among individual covariates in M3, step count carries the clearest weight: a one-SD increase in log steps multiplies win odds by $\OddsSteps$ (log-odds CI [$\CoefStepsLo$, $\CoefStepsHi$]), while action repeat rate leans negative ($\CoefRepeat$, CI [$\CoefRepeatLo$, $\CoefRepeatHi$]). Adjusting for process features shifts the utility ranking of the \RankNAgents{} frequent agents by at most \RankMaxShift{} places relative to outcome-only utility (Kendall $\tau=\RankTauOne$, Appendix~\ref{app:extra}, Table~\ref{tab:rank}). Finally, adding user-specific offsets (M4) across the \HTwoHeavyUsers{} heavy users yields no gain ($\Delta$log-loss $=\HTwoPersDiff$ [$\HTwoPersLo$, $\HTwoPersHi$]). \textbf{Overall, H2 holds without correctness labels, holds only exploratorily on ties once correctness is known, and shows no evidence for personalization.}
+
+\begin{table}[!htbp]
+\centering
+\caption{H2 held-out vote prediction (lower log-loss and Brier score are better). Columns 1--3 use user-grouped 5-fold CV, and column 4 uses the chronological 80/20 split. M1+process omits correctness (the style-control analogue). Bottom rows evaluate grouped-CV predictions on the \HTwoEqN{} equal-correctness ties (exploratory).}
+\label{tab:h2}
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Model & Log-loss & Accuracy (\%) & Brier & Temporal log-loss \\
+\midrule
+\tabinput{generated/tab_h2.tex}
+\bottomrule
+\end{tabular}
+\vspace{-6pt}
+\end{table}
+
+\subsection{H3: calibration removes judge bias and \texorpdfstring{$\rho_w^2$}{rho\_w\^{}2} governs label savings}
+\label{sec:h3}
+
+\textbf{Synthetic validation.} We first test our estimators in a synthetic environment matched to the real design (13 agents, 1,300 battles, $\SynReps$ seeds per budget) where votes depend on both agent strength and a run-level quality gap (Figure~\ref{fig:h3}a--b and Appendix~\ref{app:extra}, Table~\ref{tab:syn}). Our pre-registered linear-DR estimator (Appendix~\ref{app:deviations}) suffers severe variance whenever the judge is noisy, motivating the convex PPI++ objective in Eq.~\eqref{eq:aptc}. Given an informative run-level judge, APTC matches 30\% uniform human labeling using \SynInfMatchAptc{} of labels (vs.\ \SynInfMatchPpi{} for uniform PPI) while maintaining nominal CI coverage (\SynInfCovTen\% and \SynInfCovThirty\% at 10\% and 30\% budgets). Conversely, a judge that knows only true agent strengths receives $\lambda\approx\SynAgentLam$, confirming Proposition~\ref{prop:savings}(iv): without run-level residual signal, only active sampling reduces error.
+
+\textbf{Testing Proposition~\ref{prop:savings}.} Table~\ref{tab:theory} and Figure~\ref{fig:sweep} compare the analytical matching budget from Proposition~\ref{prop:savings}(iv) against Monte Carlo simulation. Across \SweepN{} noise levels of the synthetic run-level judge ($\rho_w^2$ from \SweepRhoMin{} to \SweepRhoMax, \SweepReps{} seeds per budget), observed minus predicted matching budgets average $\SweepMeanGap$ percentage points, never deviate by more than \SweepMaxAbsGap{} points, and fall inside the 95\% Monte Carlo CI at all \SweepInside{} of \SweepN{} levels.
+
+On real battles, both cheap process judges have $\rho_w^2=\ThRealRhoMax$ after clipping because their unconstrained $\lambda^\ast$ is slightly negative (unit-weight $\rho^2\le\ThRealRhoUnitMax$). Because their raw probabilities are not calibrated against agent identities, their residuals relative to BT carry zero correlation with human vote residuals, even though the same features add signal when fitted jointly with BT in Section~\ref{sec:h2}. Tuning $\lambda$ therefore keeps $\lambda\approx 0$ and saves zero labels via the judge. By contrast, our zero-label \texttt{Qwen3.5-4B} text judge achieves $\rho_w^2=\ThLlmRhoW$, where Proposition~\ref{prop:savings} predicts a \ThLlmPred\% uniform-PPI matching budget and simulation observes \ThLlmObs{} (unit weights $\rho^2=\ThLlmRhoUnit$ overpredict savings at \ThLlmPredUnit\%). The voter-grade oracle reaches $\rho_w^2=\ThOracleRhoW$, where theory predicts \ThOraclePred\% versus \ThOracleObs{} observed (unit weights mispredict \ThOraclePredUnit\%, Appendix~\ref{app:proof}).
+
+\begin{table}[!htbp]
+\centering
+\caption{Empirical check of Proposition~\ref{prop:savings}: unit-weight $\rho^2$, contrast-weighted $\rho_w^2$ (clipped to $\lambda\in[0,1]$), predicted uniform-PPI label budget to match 30\% uniform human labeling, and simulated matching budget with 95\% Monte Carlo CI. $^\dagger$Uses other users' votes. $^\ddagger$Uses the voter's own grades (non-deployable).}
+\label{tab:theory}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Judge & $\rho^2$ & $\rho_w^2$ & Predicted & Observed \\
+\midrule
+\tabinput{generated/tab_theory.tex}
+\bottomrule
+\end{tabular}}
+\vspace{-6pt}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.46\textwidth, height=4.2cm, xlabel={predicted matching budget (\%)}, ylabel={observed (\%)},
+  xmin=22, xmax=30.5, ymin=22, ymax=30.5, tick label style={font=\scriptsize}, label style={font=\scriptsize},
+  legend style={font=\tiny, draw=none, fill=none, at={(0.02,0.98)}, anchor=north west}, legend cell align=left]
+\addplot[gray, dashed, domain=22:30.5] {x};
+\addlegendentry{observed = predicted}
+\addplot[blue, only marks, mark=*, mark size=1.3pt, error bars/.cd, y dir=both, y explicit]
+  table[x=predicted, y=observed, y error minus=errlo, y error plus=errhi, col sep=comma] {generated/sweep.csv};
+\addlegendentry{synthetic judge, \SweepN{} noise levels}
+\end{axis}
+\end{tikzpicture}
+\caption{Proposition~\ref{prop:savings}(iv) across \SweepN{} noise levels of the synthetic judge: analytical vs.\ simulated label budget for uniform PPI to match 30\% uniform human labeling (95\% Monte Carlo CIs).}
+\label{fig:sweep}
+\vspace{-8pt}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=3 by 1, horizontal sep=1.1cm}, width=0.355\textwidth, height=4.0cm,
+  xlabel={human labels (\% of battles)}, ylabel={RMSE}, ymin=0, xmin=2, xmax=31, tick label style={font=\scriptsize},
+  label style={font=\scriptsize}, title style={font=\small}, legend style={font=\tiny, draw=none, fill=none}, legend cell align=left]
+\nextgroupplot[title={(a) synthetic, informative judge}, ymax=1.0, legend to name=h3legend, legend columns=3]
+\addplot[black, thick, mark=o, mark size=1.2pt] table[x=pct, y=human_uniform, col sep=comma] {generated/syn_informative.csv};
+\addlegendentry{Human, uniform}
+\addplot[blue, thick, mark=square, mark size=1.2pt] table[x=pct, y=ppi_uniform, col sep=comma] {generated/syn_informative.csv};
+\addlegendentry{PPI, uniform}
+\addplot[orange, thick, mark=triangle, mark size=1.2pt] table[x=pct, y=human_active_ipw, col sep=comma] {generated/syn_informative.csv};
+\addlegendentry{Human, active (IPW)}
+\addplot[red, very thick, mark=*, mark size=1.2pt] table[x=pct, y=aptc, col sep=comma] {generated/syn_informative.csv};
+\addlegendentry{APTC (ours)}
+\addplot[gray, dashed, thick] table[x=pct, y=linear_prereg, col sep=comma] {generated/syn_informative.csv};
+\addlegendentry{Linear DR (pre-registered)}
+\addlegendimage{gray, dotted, thick}
+\addlegendentry{Judge only (panel c)}
+\nextgroupplot[title={(b) synthetic, biased judge}, ymax=1.0]
+\addplot[black, thick, mark=o, mark size=1.2pt] table[x=pct, y=human_uniform, col sep=comma] {generated/syn_biased.csv};
+\addplot[blue, thick, mark=square, mark size=1.2pt] table[x=pct, y=ppi_uniform, col sep=comma] {generated/syn_biased.csv};
+\addplot[orange, thick, mark=triangle, mark size=1.2pt] table[x=pct, y=human_active_ipw, col sep=comma] {generated/syn_biased.csv};
+\addplot[red, very thick, mark=*, mark size=1.2pt] table[x=pct, y=aptc, col sep=comma] {generated/syn_biased.csv};
+\addplot[gray, dashed, thick] table[x=pct, y=linear_prereg, col sep=comma] {generated/syn_biased.csv};
+\nextgroupplot[title={(c) real, Qwen3.5-4B (LLM)}, ymax=1.3]
+\addplot[black, thick, mark=o, mark size=1.2pt] table[x=pct, y=human_uniform, col sep=comma] {generated/real_qwen35_4b.csv};
+\addplot[blue, thick, mark=square, mark size=1.2pt] table[x=pct, y=ppi_uniform, col sep=comma] {generated/real_qwen35_4b.csv};
+\addplot[orange, thick, mark=triangle, mark size=1.2pt] table[x=pct, y=human_active_ipw, col sep=comma] {generated/real_qwen35_4b.csv};
+\addplot[red, very thick, mark=*, mark size=1.2pt] table[x=pct, y=aptc, col sep=comma] {generated/real_qwen35_4b.csv};
+\addplot[gray, dotted, thick] table[x=pct, y=judge_only, col sep=comma] {generated/real_qwen35_4b.csv};
+\end{groupplot}
+\end{tikzpicture}
+\\[2pt]\pgfplotslegendfromname{h3legend}
+\caption{H3 centered-strength RMSE across human-label budgets (mean over seeds). In panel (c), uncalibrated \texttt{Qwen3.5-4B} ranking stays biased, uniform PPI improves over human-uniform, and APTC stays lowest across all budgets.}
+\label{fig:h3}
+\vspace{-8pt}
+\end{figure}
+
+\textbf{Judge audit on real battles.} Uncalibrated judge rankings distort the leaderboard (Table~\ref{tab:judges}). The rule judge reaches $\RealRuleAuc$ AUC, the learned process judge reaches $\RealXfitAuc$, and \texttt{Qwen3.5-4B} reaches $\RealQwenBAuc$ AUC ($\RealQwenBAcc$\% accuracy, $\RealQwenBEqAcc$\% on equal-correctness ties, $\RealQwenBOrder$\% order agreement). Yet both the rule judge ($\RealRuleShort$\%) and \texttt{Qwen3.5-4B} ($\RealQwenBShort$\%) strongly over-favor shorter runs relative to humans ($\RealHumansShort$\%). Consequently, judge-only fits suffer large strength error across all deployable judges (RMSE $\RealRuleJudgeRmse$, $\RealXfitJudgeRmse$, and $\RealQwenBJudgeRmse$, with Kendall $\tau$ $\RealRuleJudgeTau$, $\RealXfitJudgeTau$, and $\RealQwenBJudgeTau$), and even the oracle ranks poorly without human-vote calibration (RMSE $\RealOracleJudgeRmse$).
+
+\textbf{Label budgets on real battles.} Calibration removes ranking bias across every judge (Table~\ref{tab:h3}, Figure~\ref{fig:h3}c). Across all judges and budgets, uniform PPI is never measurably worse than uniform human labeling (worst paired RMSE gap $\RealPpiMaxDiff$) because $\lambda\to 0$ falls back to human votes. On \texttt{Qwen3.5-4B}, uniform PPI lowers 10\%-budget RMSE by \RealQwenBPpiDiffTen{} $\pm$ \RealQwenBPpiDiffSETen{} ($\lambda=\RealQwenBPpiLam$), cutting the matching budget to \RealQwenBMatchPpiCI{}. Restricting active leverage to evaluated-agent contrasts cut the 10\%-budget share spent on the \RealNExcludedBattles{} excluded-agent battles from \RealRuleShareExclOldTen\% to \RealRuleShareExclTen\%. Paired with active sampling, APTC reaches \RealQwenBAptcTen{} RMSE at 10\% on \texttt{Qwen3.5-4B} ($\lambda=\RealQwenBLam$) and matches 30\% human labeling at \RealQwenBMatchAptcCI{}, beating human-active IPW (\RealQwenBMatchIpwCI) because overconfident LLM probabilities distort IPW uncertainty weights unless paired with PPI++. On the rule judge, APTC matches 30\% at \RealRuleMatchAptcCI{} via active sampling alone, while the non-deployable oracle reaches \RealOracleMatchAptcCI{}.
+
+Active sampling has a small-sample floor when the judge adds no signal. On the rule judge, APTC underperforms uniform human labeling at 2.5\% (\RealLabelsSmall{} labels, gap \RealRuleAptcDiffSmall{} $\pm$ \RealRuleAptcDiffSESmall{}) before tying at 5\% and beating it from 7.5\% upward, whereas \texttt{Qwen3.5-4B} keeps APTC ahead even at 2.5\% (\RealQwenBAptcDiffSmall{} $\pm$ \RealQwenBAptcDiffSESmall{}). Design-based CIs still undercover at small budgets (\RealQwenBCovTen\% at 10\% and \RealQwenBCovThirty\% at 30\% on \texttt{Qwen3.5-4B}). Cross-fitting $\lambda$ leaves 10\% coverage unchanged (\XfCovSame\% vs.\ \XfCovCross\%, Appendix~\ref{app:crossfit}), showing that undercoverage reflects linearizing around \RealLabelsTen{} labels for \RealNParams{} parameters rather than label reuse. \textbf{Pre-registered H3 ($\le$12\% labels with a zero-label judge) is not supported: Proposition~\ref{prop:savings} explains why cheap judges add zero savings and why text-only \texttt{Qwen3.5-4B} ($\rho_w^2=\ThLlmRhoW$) adds modest judge savings on top of active sampling.}
+
+\begin{table}[!htbp]
+\centering
+\caption{Judge audit on \HTwoN{} decisive battles. ``Eq.\ corr.'' is accuracy on equal-correctness ties, ``Shorter'' is how often the judge picks the shorter run, and ``Order'' is agreement across flipped prompt orders (LLM judges only). The last two columns evaluate uncalibrated judge-only leaderboards. $^\dagger$Uses other users' votes (not zero-label). $^\ddagger$Uses the voter's own grades (non-deployable).}
+\label{tab:judges}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+Judge & Acc.\ (\%) & AUC & Log-loss & Eq.\ corr.\ (\%) & Shorter (\%) & Order (\%) & Judge-only RMSE & Judge-only $\tau$ \\
+\midrule
+\tabinput{generated/tab_judges.tex}
+\bottomrule
+\end{tabular}}
+\vspace{-6pt}
+\end{table}
+
+\begin{table}[!htbp]
+\centering
+\caption{Real-battle H3 results: centered-strength RMSE at a 10\% budget (Monte Carlo SE $\approx$ \RealHumanTenSE), mean tuned $\lambda$ at 10\% (PPI / APTC), label budget needed to match 30\% human-uniform RMSE with 95\% Monte Carlo CI, and APTC CI coverage at 10\%/30\%. Reference human-uniform RMSE is \RealHumanTenRmse{} at 10\% and \RealHumanThirtyRmse{} at 30\%. $^\dagger$Uses other users' votes (not zero-label). $^\ddagger$Uses the voter's own grades (non-deployable).}
+\label{tab:h3}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+Judge & Human, unif. & PPI, unif. & Human, active & APTC & $\lambda$ & PPI match & APTC match & APTC coverage \\
+\midrule
+\tabinput{generated/tab_h3.tex}
+\bottomrule
+\end{tabular}}
+\vspace{-6pt}
+\end{table}
+
+\textbf{Limitations.} Because voters self-report correctness, H1 and H2 measure preferences beyond perceived rather than ground-truth task success. Process features rely on action-log rules, comment tags rely on keyword matching, safety events are too rare to model, and only \HTwoHeavyUsers{} users meet our heavy-user threshold for personalization. In H3, our deployable judges (process rules and text-only \texttt{Qwen3.5-4B}) ignore screenshots, while the learned judge and voter-grade oracle rely on out-of-budget or voter labels and cannot support deployment savings claims. Finally, H3 restricts evaluation to agents with at least 30 battles, design-based CIs undercover at small budgets, and Proposition~\ref{prop:savings} is a first-order approximation that slightly underpredicts the real oracle's savings.
+
+\section{Conclusion and roadmap}
+
+Human pairwise votes on computer-use agents capture process quality that binary completion misses: when two runs succeed equally, voters favor shorter, less repetitive trajectories and say so in their comments. Modeling these process features alongside agent strengths improves out-of-sample vote prediction when correctness labels are unavailable and, exploratorily, breaks equal-correctness ties, without evidence of user-level heterogeneity at current sample sizes. For leaderboard estimation with surrogate judges, PPI++ calibration reliably eliminates severe judge bias, and Proposition~\ref{prop:savings} reduces the question of judge-driven label savings to one measurable quantity: the contrast-weighted residual correlation $\rho_w^2$.
+
+\textbf{Roadmap toward a full paper.} Our next goal is to test whether stronger trajectory judges push $\rho_w^2$ well beyond text-only \texttt{Qwen3.5-4B} ($\rho_w^2=\ThLlmRhoW$) to deliver substantial label savings predicted out of sample:
+\begin{itemize}[leftmargin=1.2em, itemsep=1pt, topsep=2pt]
+  \item \textbf{RQ1: Which trajectory judges reach high $\rho_w^2$?} We will compare three stronger candidates: a vision-language judge that inspects final screenshots, a step-level judge trained on the release's \NStepOk{} positive and \NStepBad{} negative step annotations, and a process judge recalibrated jointly with BT strengths inside the labeled budget. Proposition~\ref{prop:savings} predicts each judge's label savings from held-out $\rho_w^2$, giving a sharp falsification test against realized savings.
+  \item \textbf{RQ2: Do side effects shift preferences after controlling for success?} Because destructive actions are rare here, we will fit PA-BT covariates on AgentRewardBench's 1,302 expert-annotated web trajectories \citep{lu2025agentrewardbench} to test whether side effects and looping carry independent weight beyond task completion.
+  \item \textbf{RQ3: Can sequential batch updates remove the small-budget penalty?} Static active propensities hurt APTC at a 2.5\% budget on weak judges because inverse-propensity weights amplify noise from an uncalibrated pilot. Building on adaptive testing \citep{truong2025amortized}, we will update the BT fit and sampling propensities sequentially across small batches to test whether low-budget losses vanish and CI coverage recovers.
+\end{itemize}
+Code, prompts, \texttt{Qwen3.5-4B} scores, and the Colab runner are at \url{https://github.com/regulusv/care-agent-eval}, rebuilding every result from one script.
+
+\FloatBarrier
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\newpage
+\appendix
+
+\section{CS329H AI usage disclosures}
+\label{app:ai}
+
+\paragraph{Integrity statement.}
+I used an AI coding agent throughout this project and verified its outputs against primary sources. I checked every cited paper directly on arXiv, OpenReview, or the publisher site and removed unverified entries. Scripts in the released repository generate every empirical result in this paper and inject it through LaTeX macros. The only hand-typed numbers are external dataset facts (such as download size and AgentRewardBench count) and fixed design constants (such as budgets and thresholds). Automated checks also caught two issues early: a copied trajectory correctness field in the public dataset and high variance in our pre-registered linear-DR estimator. I report both openly. To limit confirmation bias, I fixed ridge penalties and rule-judge weights before viewing held-out splits, and I report negative findings (overall H2 with correctness, personalization, and H3 judge savings) alongside positive ones.
+
+\paragraph{Reflection.}
+I used a large-language-model coding agent to audit the dataset, write the pipeline, estimators, tests, and Colab runner, and draft this manuscript from my outline and decisions. Because my pre-analysis plan stated that I would code the estimators myself, I disclose that change here. I selected the research questions, reporting rules, and scope, and I checked the derivations and numerical outputs. I also ran two other AI models as mock reviewers on an earlier draft, chose which critiques to adopt, and marked the resulting method change in Appendix~\ref{app:deviations}. Collaborating with the agent shifted my effort from boilerplate coding toward statistical reasoning, especially diagnosing why linear DR was noisy and why an identity-only judge saves zero labels. Next time, I would build synthetic checks before touching real data.
+
+\paragraph{Impact statement.}
+Process-aware leaderboards can nudge developers toward agents that finish tasks without looping or wasting steps, whereas uncalibrated judge rankings can badly distort comparisons, as our audit quantifies. Because practitioners might misuse PPI-style estimators to claim savings from weak judges, Proposition~\ref{prop:savings} and our design-based intervals make zero-savings regimes explicit, and we openly report small-budget undercoverage. This study analyzes only public, de-identified trajectories released under CC-BY-4.0 with full attribution, quotes brief user comments from that release, collects no new human-subjects data, and processes no personal data. Because safety and consent events were too sparse to test, we make no safety claims. Finally, because process metrics could favor agents that only look brisk on easy tasks, we report them alongside task-success rates, and our zero-API codebase lets anyone audit our results.
+
+\section{Proof of Proposition~\ref{prop:savings}}
+\label{app:proof}
+
+Write the estimating equation of Eq.~\eqref{eq:aptc} as $\Psi_\lambda(\theta)=\sum_i\big[c_i\,\sigma(g_i^\top\theta)-\hat y_i\big]g_i+\Gamma\theta$, where $c_i=\lambda+\tfrac{\xi_i}{\pi_i}(1-\lambda)$ and $\hat y_i=\lambda\tilde y_i+\tfrac{\xi_i}{\pi_i}(y_i-\lambda\tilde y_i)$. The full-human equation is $\Psi^\ast(\theta)=\sum_i\big[\sigma(g_i^\top\theta)-y_i\big]g_i+\Gamma\theta$ with solution $\Psi^\ast(\theta^\ast)=0$. Our derivation adapts PPI++ \citep{angelopoulos2023ppiplus} to finite-population BT estimation.
+
+\textbf{(i)} Since $\pi_i>0$, $\mathbb{E}[\xi_i/\pi_i]=1$, giving $\mathbb{E}[c_i]=1$ and $\mathbb{E}[\hat y_i]=y_i$. Because $\Psi_\lambda(\theta)$ is linear in $(c_i,\hat y_i)$, $\mathbb{E}_\xi[\Psi_\lambda(\theta)]=\Psi^\ast(\theta)$ for every $\theta$ and $\lambda$.
+
+\textbf{(ii)} Evaluating at $\theta^\ast$ yields $\Psi_\lambda(\theta^\ast)=\Psi_\lambda(\theta^\ast)-\Psi^\ast(\theta^\ast)=\sum_i\big(\tfrac{\xi_i}{\pi_i}-1\big)\big[(1-\lambda)p_i+\lambda\tilde y_i-y_i\big]g_i=\sum_i\big(\tfrac{\xi_i}{\pi_i}-1\big)(\lambda d_i-r_i)\,g_i$. Independence of $\xi_i$ with $\mathrm{Var}(\xi_i/\pi_i)=(1-\pi_i)/\pi_i$ gives $\mathrm{Var}_\xi[\Psi_\lambda(\theta^\ast)]=V_\lambda$. Expanding $0=\Psi_\lambda(\hat\theta)$ to first order around $\theta^\ast$ gives $\hat\theta-\theta^\ast\approx-J^{-1}\Psi_\lambda(\theta^\ast)$, where $J=\sum_ic_ip_i(1-p_i)g_ig_i^\top+\Gamma$ has expectation $H$. Replacing $J$ with $H$ alters the expansion only at second order, provided $H\succ 0$ (guaranteed by $\Gamma\succ 0$) and $\hat\theta$ concentrates near $\theta^\ast$ (when expected labels exceed parameter dimension). Thus $\mathrm{Var}_\xi(\hat\theta)\approx H^{-1}V_\lambda H^{-1}$.
+
+\textbf{(iii)} Summing over leaderboard contrasts $c_k$ gives $\sum_k\mathrm{Var}(c_k^\top\hat\theta)\approx\sum_kc_k^\top H^{-1}V_\lambda H^{-1}c_k=Q(\lambda)=\sum_iw_i(\lambda d_i-r_i)^2$ with $w_i=\tfrac{1-\pi_i}{\pi_i}\sum_k(c_k^\top H^{-1}g_i)^2\ge0$. Because $Q(\lambda)$ is a convex quadratic, its unconstrained minimizer is $\lambda^\ast=\sum_iw_id_ir_i/\sum_iw_id_i^2$ with minimum $Q(\lambda^\ast)=\sum_iw_ir_i^2-(\sum_iw_id_ir_i)^2/\sum_iw_id_i^2=Q(0)(1-\rho_w^2)$, where $0\le\rho_w^2\le1$ by Cauchy--Schwarz and $Q(0)$ is the human-only ($\lambda{=}0$) IPW variance. When $\lambda^\ast\notin[0,1]$, clipping selects the nearer boundary and achieves a smaller reduction. Estimating a single contrast $a$ is the special case with one row.
+
+\textbf{(iv)} Under uniform sampling $\pi_i=\pi$, $w_i\propto(1-\pi)/\pi$, so $\rho_w^2$ is independent of $\pi$. Optimal PPI++ variance scales as $\tfrac{1-\pi}{\pi}(1-\rho_w^2)$, whereas human-only variance at rate $\pi_0$ scales as $\tfrac{1-\pi_0}{\pi_0}$. Equating the two yields $\pi=\pi_0(1-\rho_w^2)/(1-\pi_0\rho_w^2)$. Finally, if $\tilde y_i=p_i$ for all $i$, then $d_i=0$, $\rho_w^2=0$, and $Q(\lambda)=Q(0)$ for all $\lambda$. $\square$
+
+\textbf{Implementation notes.} Table~\ref{tab:theory} evaluates $\rho_w^2$ at $\theta^\ast$ under uniform $\pi$ (where $(1-\pi)/\pi$ cancels), and our estimator tunes $\lambda$ using the empirical analogue of $w_i$. Because $\lambda$ is clipped to $[0,1]$, Table~\ref{tab:theory} reports the realized variance reduction $1-Q(\lambda_c)/Q(0)$ at $\lambda_c=\mathrm{clip}(\lambda^\ast,0,1)$, which equals $0$ when $\lambda^\ast<0$ and sits slightly below $\rho_w^2$ when $\lambda^\ast>1$. For comparison, Table~\ref{tab:theory} also shows unit-weight $\rho^2$ ($w_i=1$), which treats contrast leverage $\sum_k(c_k^\top H^{-1}g_i)^2$ as constant across battles. That approximation is benign in our balanced synthetic setup (weight CV \ThWeightCVSyn) but fails on real Arena battles (weight CV \ThWeightCV), where scarce battles involving rarer agents carry high leverage. On the voter-grade oracle, unit weights give $\rho^2=\ThOracleRhoUnit$ and $\lambda=\ThOracleLamUnit$, mispredicting a \ThOraclePredUnit\% matching budget, whereas contrast weights give $\rho_w^2=\ThOracleRhoW$, $\lambda^\ast=\ThOracleLamW$, and a \ThOraclePred\% prediction that aligns closely with simulation (\ThOracleObs). Appendix~\ref{app:crossfit} tests the effect of estimating $\lambda^\ast$ from sample labels.
+
+\section{Deviations from the pre-analysis plan}
+\label{app:deviations}
+
+\begin{table}[!ht]
+\centering
+\caption{Main differences between the pre-analysis plan and this report.}
+\label{tab:deviations}
+\footnotesize
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.30\textwidth}>{\raggedright\arraybackslash}p{0.32\textwidth}>{\raggedright\arraybackslash}p{0.31\textwidth}@{}}
+\toprule
+Plan & Final & Reason \\
+\midrule
+Datasets: Computer Agent Arena + AgentRewardBench & Computer Agent Arena only & AgentRewardBench has no pairwise votes, moved to RQ2 \\
+``114k+ rows'' with safety/efficiency tags & \NBattles{} battles, harmless tag on \NHarmlessLabeled{} runs & Actual contents of the public release \\
+Features: outcome, efficiency, side effects, unconsented actions & Efficiency features only (side-effect and consent events too rare) & Only \NDestructiveTraj{} trajectories contain destructive commands \\
+Judges: Qwen2.5-VL-7B, Llama-3.1-8B on a local GPU & Rule, learned process, and text-only \texttt{Qwen3.5-4B} (free-tier Colab T4) & No local GPU, screenshots omitted for free-tier T4 budget \\
+DR correction only in the linear term & Convex PPI++ weighted objective, Eq.~\eqref{eq:aptc} & High variance in synthetic checks (Table~\ref{tab:syn}) \\
+$\lambda$ tuned on a 20\% burn-in (mean-estimation rule) & Contrast-weighted variance-minimizing $\lambda^\ast$ (Prop.~\ref{prop:savings}) plus cross-fit check & Mean-estimation rule gave high $\lambda$ to BT-copying judges and added noise \\
+$u_i$ includes a side-effect term & Judge uncertainty term only & Side-effect labels unavailable \\
+70/15/15 split by task cluster & User-grouped 5-fold CV and chronological split & Tasks are mostly unique, whereas users induce cluster dependence \\
+Sandwich CI coverage & Design-based Horvitz--Thompson CIs & Target estimand is the finite-population full-human fit \\
+Autonomy rank-flip rate & Kendall $\tau$ and maximum rank shift & Consent profiles could not be estimated \\
+Significance threshold $p<0.01$ & $p<0.01$ kept, and equal-correctness H2 ($p=\HTwoDiffEqP$) marked exploratory & Tie subset was not pre-registered and passes 5\% only \\
+H1: \texttt{Pass@1} and judges misrank agents on side-effect and loop subsets & H1: binary success leaves a measurable share of votes unexplained & Side-effect labels too rare, loop features tested in H1, judges tested in H3 \\
+No style-control analogue without correctness & M1+process added to H2 (Table~\ref{tab:h2}) & Added after review, not pre-registered \\
+Baseline: ranking agents by \texttt{Pass@1} & Folded into M2 and $\kappa{=}0$ utility ranking (Table~\ref{tab:rank}) & Voter correctness enters M2 directly \\
+Active leverage $\|\hat H^{-1}g_i\|$ over all parameters & $\|C\hat H^{-1}g_i\|$ on evaluated agents' contrasts & All-parameter leverage spent \RealRuleShareExclOldTen\% of a 10\% budget on excluded-agent battles, changed after review \\
+H3 target: $\le$12\% labels with a zero-label judge & Not met: \texttt{Qwen3.5-4B} reaches \RealQwenBMatchAptc{} via APTC (\RealQwenBMatchPpi{} via uniform PPI) and rule judge needs \RealRuleMatchAptc{} & Explained analytically by Proposition~\ref{prop:savings} ($\rho_w^2=\ThLlmRhoW$ for \texttt{Qwen3.5-4B}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Cross-fitted \texorpdfstring{$\lambda$}{lambda}}
+\label{app:crossfit}
+
+To test whether reusing labeled battles to both tune $\lambda$ and fit $\hat\theta$ causes small-budget CI undercoverage, we split the sampled labels into two random halves and tune each half's $\lambda$ (with its own pilot fit) on the opposite half. Cross-fitting leaves CI coverage unchanged (Table~\ref{tab:crossfit}). For weak judges it also leaves RMSE unchanged because $\lambda\approx 0$ in both regimes. For informative judges at a 10\% budget, halving the pilot sample makes $\hat\lambda$ noisier and raises uniform-PPI RMSE from \XfOraclePpi{} to \XfOraclePpiXf{} (+\XfOraclePpiPct\%) on the real oracle and from \XfSynPpi{} to \XfSynPpiXf{} (+\XfSynPpiPct\%) on the synthetic informative judge.
+
+\begin{table}[!ht]
+\centering
+\caption{Cross-fitted $\lambda$ check: centered-strength RMSE / 95\% CI coverage (\%) across \XfReps{} seeds per budget, where ``xf'' denotes 2-fold cross-fitting on matched seeds.}
+\label{tab:crossfit}
+\small
+\begin{tabular}{@{}llcccc@{}}
+\toprule
+Judge & Budget & PPI, unif. & PPI, unif.\ (xf) & APTC & APTC (xf) \\
+\midrule
+\tabinput{generated/tab_crossfit.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Additional tables}
+\label{app:extra}
+
+\begin{table}[!ht]
+\centering
+\caption{Synthetic H3 scenarios: centered-strength RMSE at a 10\% budget, label fraction for APTC to match 30\% human-uniform RMSE, and APTC 95\% CI coverage at 10\%/30\%.}
+\label{tab:syn}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Judge scenario & Judge only & Human, unif. & PPI, unif. & APTC & Linear DR (pre-reg.) & APTC match & APTC coverage \\
+\midrule
+\tabinput{generated/tab_syn.tex}
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[!ht]
+\centering
+\caption{H2 leaderboard ranks for the \RankNAgents{} agents with $\ge 30$ battles. BT (M1) ranks pure opponent-adjusted agent strength. Remaining columns rank M3 utility $\beta_m + \gamma\,\bar c_m + \kappa\,\theta_0^\top\bar\psi_m$, combining residual strength, mean voter-assigned correctness, and (for $\kappa>0$) mean process features.}
+\label{tab:rank}
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Agent (scaffold) & Battles & BT (M1) & $\kappa{=}0$ & $\kappa{=}1$ & $\kappa{=}2$ \\
+\midrule
+\tabinput{generated/tab_rank.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}

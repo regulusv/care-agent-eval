@@ -3,7 +3,7 @@
 # Runtime: about 13 minutes with 24 worker processes, about 35 minutes on an 8-core laptop with
 # CARE_WORKERS=8 (Python >= 3.10, no third-party packages).
 # H3 uses 1,000 seeds per budget (CARE_N_REP_H3) and 600 for the Proposition 1 sweep (CARE_N_REP_SWEEP).
-# Optional: put LLM judge outputs in data/judge/scores_<name>.jsonl first (see colab/).
+# Needs data/judge/scores_qwen35_4b.jsonl (shipped with the repo and code zip; regenerate with colab/).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARE_N_REP="${CARE_N_REP:-200}"            # cross-fit sensitivity check

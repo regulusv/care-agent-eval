@@ -211,6 +211,10 @@ def extras(m: "Macros") -> None:
     rx = xf["real"]["rule"]
     m.add("XfCovSame", pct(rx["aptc"]["0.1"]["coverage_mean"], 0))
     m.add("XfCovCross", pct(rx["aptc_xf"]["0.1"]["coverage_mean"], 0))
+    if "qwen35_4b" in xf["real"]:
+        qx = xf["real"]["qwen35_4b"]
+        m.add("XfQwenCovSame", pct(qx["aptc"]["0.1"]["coverage_mean"], 0))
+        m.add("XfQwenCovCross", pct(qx["aptc_xf"]["0.1"]["coverage_mean"], 0))
     m.add("XfReps", f"{xf['n_rep']:,}")
     for tag, src in (("Oracle", xf["real"]["oracle"]), ("Syn", xf["synthetic"]["informative"])):
         a_, b_ = src["ppi_uniform"]["0.1"]["rmse_mean"], src["ppi_uniform_xf"]["0.1"]["rmse_mean"]

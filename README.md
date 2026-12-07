@@ -2,7 +2,9 @@
 
 Code for the Stanford CS329H (Autumn 2026) final project *Beyond Pass@1: Process-Aware Preference Modeling and Calibrated Judge Ranking for Computer-Use Agents*.
 
-The pipeline uses only the Python standard library (Python 3.10 or later, see `requirements.txt`). It needs no GPU and no API key. The pre-computed `Qwen/Qwen3.5-4B` judge scores (`data/judge/scores_qwen35_4b.jsonl`) are included so `bash scripts/reproduce_all.sh` reproduces every number in the paper on CPU without a GPU; the Colab runner for re-scoring is in `colab/` (`colab/requirements-colab.txt`).
+Repository: https://github.com/regulusv/care-agent-eval
+
+The pipeline uses only the Python standard library (Python 3.10 or later, see `requirements.txt`). It needs no GPU and no API key. The LLM judge scores used in the paper ship with the repository and the code zip as `data/judge/scores_qwen35_4b.jsonl` (free Colab T4 run of `Qwen/Qwen3.5-4B`). This file is required to rebuild the exact paper. To regenerate it, use `colab/` (pinned versions in `colab/requirements-colab.txt`).
 
 ## Reproduce everything
 
@@ -28,12 +30,12 @@ The script downloads the data (58 MB), runs the unit tests, rebuilds every resul
 
 Every result in the paper comes from `paper/generated/numbers.tex` and the generated tables. The only numbers typed in `main.tex` are facts about external datasets (screenshot archive size, AgentRewardBench size) and design constants.
 
-## Optional: LLM judge on free Colab
+## Regenerating the LLM judge scores on free Colab
 
 1. Run `python3 scripts/export_judge_prompts.py --decisive_only --traj_chars 8000 --out prompts_free.jsonl`.
 2. Copy `data/judge/prompts_free.jsonl` and `colab/run_judge.py` to `MyDrive/care_judge/` on Google Drive.
 3. Open `colab/care_judge.ipynb` on a free T4 runtime and select Run all. The default judge is `Qwen/Qwen3.5-4B` (Apache-2.0).
-4. Copy the output `scores_qwen35_4b.jsonl` to `data/judge/`, then run `scripts/h3_real.py` and `scripts/make_paper_assets.py`. The paper picks up the new judge on the next compile.
+4. Copy the output `scores_qwen35_4b.jsonl` to `data/judge/` (the shipped copy is already there), then run `scripts/h3_real.py` and `scripts/make_paper_assets.py`. The paper needs this file: without it, the LLM judge macros are missing and LaTeX fails.
 
 ## Data
 

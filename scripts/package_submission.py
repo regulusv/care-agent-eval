@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import zipfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+PAP_PDF = os.path.join(os.path.dirname(ROOT), "submission_bundle_concise", "cs329h_plan_concise_gilbgao1.pdf")
 SKIP_DIRS = {"data", "results", "dist", "__pycache__", ".venv"}
 SKIP_EXT = {".aux", ".log", ".bbl", ".blg", ".out", ".pdf", ".pyc"}
 
@@ -15,7 +17,12 @@ SKIP_EXT = {".aux", ".log", ".bbl", ".blg", ".out", ".pdf", ".pyc"}
 def main() -> None:
     dist = os.path.join(ROOT, "dist")
     os.makedirs(dist, exist_ok=True)
-    shutil.copy2(os.path.join(ROOT, "paper", "main.pdf"), os.path.join(dist, "cs329h_final_gilbgao1.pdf"))
+    main_pdf = os.path.join(ROOT, "paper", "main.pdf")
+    out_pdf = os.path.join(dist, "cs329h_final_gilbgao1.pdf")
+    if os.path.exists(PAP_PDF) and shutil.which("pdfunite"):
+        subprocess.run(["pdfunite", main_pdf, PAP_PDF, out_pdf], check=True)
+    else:
+        shutil.copy2(main_pdf, out_pdf)
     with zipfile.ZipFile(os.path.join(dist, "cs329h_care_code.zip"), "w", zipfile.ZIP_DEFLATED) as z:
         for root, dirs, files in os.walk(ROOT):
             dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
